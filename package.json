@@ -1,0 +1,79 @@
+{
+  "name": "mimecage",
+  "version": "1.0.0",
+  "description": "Zero-dependency MIME, magic-byte, polyglot, Content-Type, and Content-Disposition upload security enforcement",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/draarivpatel-ui/mimecage.git"
+  },
+  "homepage": "https://github.com/draarivpatel-ui/mimecage#readme",
+  "bugs": {
+    "url": "https://github.com/draarivpatel-ui/mimecage/issues"
+  },
+  "type": "module",
+  "main": "./cjs/index.cjs",
+  "module": "./src/index.mjs",
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./src/index.mjs",
+      "require": "./cjs/index.cjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "mimecage": "bin/mimecage.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "cjs",
+    "types",
+    "examples",
+    "README.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build:cjs": "node scripts/build-cjs.mjs",
+    "check:cjs": "node scripts/build-cjs.mjs --check",
+    "check:types": "node scripts/check-types.mjs",
+    "smoke": "node scripts/cli-smoke.mjs",
+    "test": "node scripts/run-tests.mjs",
+    "prepack": "node scripts/build-cjs.mjs --check"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "security",
+    "mime",
+    "content-type",
+    "content-disposition",
+    "magic-bytes",
+    "file-upload",
+    "upload-security",
+    "polyglot",
+    "gifar",
+    "xss",
+    "cwe-434",
+    "cwe-79",
+    "cwe-93",
+    "cwe-113",
+    "nosniff",
+    "rfc-9110",
+    "rfc-6266",
+    "rfc-5987",
+    "zero-dependency",
+    "nodejs"
+  ],
+  "author": "draarivpatel-ui",
+  "license": "MIT",
+  "sideEffects": false,
+  "dependencies": {},
+  "devDependencies": {}
+}
