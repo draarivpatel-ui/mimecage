@@ -13,6 +13,7 @@ function run(args, input = '') {
 
 assert.equal(run(['--version']).stdout, 'mimecage 1.0.0\n');
 assert.equal(run(['audit-content-type', 'image/png']).status, 0);
+assert.equal(run(['audit-content-type', '-'], 'image/png').status, 0);
 assert.equal(run(['audit-content-type', 'text/html']).status, 1);
 assert.equal(run(['audit-disposition', 'attachment; filename="report.pdf"']).status, 0);
 assert.equal(run(['audit-disposition', 'inline; filename="report.pdf"']).status, 1);

@@ -108,15 +108,15 @@ The recognizer covers more than 30 real format families, including:
 - WebAssembly, ELF, Mach-O, MZ or PE, Java class files
 - SQLite
 - UTF-8 and UTF-16 plain text
-- HTML, SVG, XML, PHP, and shebang scripts
+- HTML, SVG, XML, PHP, JSP or ASP, Windows batch, PowerShell, and shebang scripts
 
-The ZIP subtype recognizer is intentionally conservative. It uses bounded evidence in the initial archive data and always reports generic ZIP as an underlying container match for OOXML, JAR, and APK inputs.
+The ZIP subtype recognizer is intentionally conservative. It uses bounded evidence in the initial archive data and always reports generic ZIP as an underlying container match for OOXML, OpenDocument, EPUB, JAR, and APK inputs.
 
 ## Polyglot detection
 
-Magic-byte recognition is not enough. A browser, archive extractor, or parser may interpret later bytes differently from the first bytes. `mimecage` scans bounded header and trailer windows for secondary signatures, including active markup, PHP, PDF, ZIP, ELF, PE with real header context, Mach-O, WebAssembly, and Java class files.
+Magic-byte recognition is not enough. A browser, archive extractor, or parser may interpret later bytes differently from the first bytes. `mimecage` scans the input for secondary signatures, including active markup in ASCII and UTF-16 forms, PHP, JSP, PDF, ZIP, ELF, PE with real header context, Mach-O, WebAssembly, Java class files, and PDF JavaScript names.
 
-The scan is bounded by `polyglotWindowBytes`. This is deliberate. A payload hidden far outside both windows is not claimed to be detected. Use a larger window only when the performance cost is appropriate for the application.
+By default the scan covers the whole input. A smaller `polyglotWindowBytes` value is an explicit performance tradeoff: within small inputs it scans the whole body, while larger inputs are limited to bounded header and trailer windows and payloads outside those windows are not claimed to be detected.
 
 ## Content-Disposition auditing
 
@@ -136,11 +136,11 @@ The auditor detects:
 - RFC 2231 filename continuation smuggling
 - malformed RFC 5987 encoding
 - non-UTF-8 `filename*` values
-- legacy and extended filename extension divergence
-- path separators and traversal in either filename form
+- legacy and extended filename semantic divergence
+- raw and percent-encoded path separators, traversal, controls, and bidi text in either filename form
 - Unicode bidi controls and double-extension executable lures
 - Windows reserved device names
-- `inline` handling when policy forbids it or when active content is involved
+- `inline` handling when policy forbids it or when active content, including PDF, is involved
 
 ## Policy presets
 

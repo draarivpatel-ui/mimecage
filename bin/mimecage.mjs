@@ -107,7 +107,7 @@ function decodeText(bytes) {
 
 async function inputText(positional) {
   if (positional.length > 1) throw new CliUsageError('too many value arguments');
-  if (positional.length > 0) return positional[0];
+  if (positional.length > 0 && positional[0] !== '-') return positional[0];
   return decodeText(await readStdinBytes(1024 * 1024));
 }
 

@@ -95,6 +95,8 @@ export function parseContentType(value, options = {}) {
   const subtypePart = tokenAt(value, index, CODE.CONTENT_TYPE_SUBTYPE_INVALID, 'media subtype');
   const subtype = subtypePart.value.toLowerCase();
   index = subtypePart.end;
+  if (type.includes('*')) fail(CODE.CONTENT_TYPE_INVALID, 'Content-Type must not use a wildcard media type', type, 0);
+  if (subtype.includes('*')) fail(CODE.CONTENT_TYPE_INVALID, 'Content-Type must not use a wildcard media subtype', type + '/*', typePart.end + 1);
   const mediaType = type + '/' + subtype;
   const parameters = {};
   const parameterOrder = [];
@@ -223,9 +225,10 @@ export function auditContentType(value, policyInput, options = {}) {
     }
   }
   if (parsed !== null) {
-    if (mimeMatches(parsed.mediaType, policy.denyTypes)) {
-      const active = ACTIVE_MIME_TYPES.includes(parsed.mediaType);
-      const executable = EXECUTABLE_MIME_TYPES.includes(parsed.mediaType);
+    const active = ACTIVE_MIME_TYPES.includes(parsed.mediaType);
+    const executable = EXECUTABLE_MIME_TYPES.includes(parsed.mediaType);
+    const denied = mimeMatches(parsed.mediaType, policy.denyTypes);
+    if ((active && policy.blockActiveContent) || (executable && policy.blockExecutables) || denied) {
       findings.push(finding(
         active ? CODE.ACTIVE_TYPE : executable ? CODE.EXECUTABLE_TYPE : CODE.CONTENT_TYPE_DISALLOWED,
         active ? 'active MIME type is forbidden by policy' : executable ? 'executable MIME type is forbidden by policy' : 'MIME type is explicitly denied by policy',

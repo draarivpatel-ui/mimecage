@@ -189,6 +189,7 @@ export function mimeMatches(value, patterns) {
   const mime = value.toLowerCase();
   for (const pattern of patterns) {
     const normalized = pattern.toLowerCase();
+    if (normalized === '*/*') return true;
     if (normalized === mime) return true;
     if (normalized.endsWith('/*') && mime.startsWith(normalized.slice(0, -1))) return true;
   }

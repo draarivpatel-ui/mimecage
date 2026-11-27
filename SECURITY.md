@@ -37,7 +37,7 @@ Out of scope:
 - recursive archive inspection
 - vulnerabilities in downstream image, PDF, archive, browser, or operating-system parsers
 - denial of service requiring input already above documented byte caps
-- security expectations contradicted by the documented bounded polyglot window
+- denial of service or reduced detection coverage that follows only from an operator explicitly configuring a small `polyglotWindowBytes` value
 
 ## Hardening guidance
 

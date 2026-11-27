@@ -81,8 +81,13 @@ export const ACTIVE_MIME_TYPES = Object.freeze([
   'application/rss+xml',
   'application/xslt+xml',
   'application/mathml+xml',
+  'application/rdf+xml',
   'text/xsl',
-  'text/vbscript'
+  'text/vbscript',
+  'multipart/mixed',
+  'multipart/related',
+  'multipart/byteranges',
+  'message/rfc822'
 ]);
 
 export const EXECUTABLE_MIME_TYPES = Object.freeze([
@@ -98,7 +103,12 @@ export const EXECUTABLE_MIME_TYPES = Object.freeze([
   'application/x-sh',
   'application/x-php',
   'text/x-php',
-  'text/x-shellscript'
+  'text/x-shellscript',
+  'application/x-jsp',
+  'text/x-jsp',
+  'application/x-bat',
+  'application/x-powershell',
+  'text/x-powershell'
 ]);
 
 export const DANGEROUS_CHARSETS = Object.freeze([

@@ -229,7 +229,7 @@ test('trailer window finds a payload near the end of a large file', () => {
   const input = concatBytes(FIXTURES.png, filler, ascii('<script>alert(1)</script>'));
   const result = sniffBytes(input);
   assert.equal(result.polyglot.detected, true);
-  assert.equal(result.polyglot.findings[0].region, 'trailer');
+  assert.equal(result.polyglot.findings[0].region, 'body');
 });
 
 test('payload beyond header and trailer windows is not reported', () => {

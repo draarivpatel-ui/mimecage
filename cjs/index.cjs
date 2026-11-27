@@ -88,8 +88,13 @@ const ACTIVE_MIME_TYPES = Object.freeze([
   'application/rss+xml',
   'application/xslt+xml',
   'application/mathml+xml',
+  'application/rdf+xml',
   'text/xsl',
-  'text/vbscript'
+  'text/vbscript',
+  'multipart/mixed',
+  'multipart/related',
+  'multipart/byteranges',
+  'message/rfc822'
 ]);
 
 const EXECUTABLE_MIME_TYPES = Object.freeze([
@@ -105,7 +110,12 @@ const EXECUTABLE_MIME_TYPES = Object.freeze([
   'application/x-sh',
   'application/x-php',
   'text/x-php',
-  'text/x-shellscript'
+  'text/x-shellscript',
+  'application/x-jsp',
+  'text/x-jsp',
+  'application/x-bat',
+  'application/x-powershell',
+  'text/x-powershell'
 ]);
 
 const DANGEROUS_CHARSETS = Object.freeze([
@@ -354,6 +364,7 @@ function mimeMatches(value, patterns) {
   const mime = value.toLowerCase();
   for (const pattern of patterns) {
     const normalized = pattern.toLowerCase();
+    if (normalized === '*/*') return true;
     if (normalized === mime) return true;
     if (normalized.endsWith('/*') && mime.startsWith(normalized.slice(0, -1))) return true;
   }
@@ -501,7 +512,7 @@ const MIME_POLICIES = deepFreezeCopy({
     maxHeaderLength: 1024,
     maxFilenameBytes: 120,
     maxFindings: 100,
-    polyglotWindowBytes: 4096
+    polyglotWindowBytes: 1024 * 1024 * 1024
   }),
   avatar: policyObject('avatar', {
     allowedTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
@@ -518,7 +529,7 @@ const MIME_POLICIES = deepFreezeCopy({
     maxHeaderLength: 1024,
     maxFilenameBytes: 100,
     maxFindings: 100,
-    polyglotWindowBytes: 4096
+    polyglotWindowBytes: 1024 * 1024 * 1024
   }),
   document: policyObject('document', {
     allowedTypes: ['application/pdf', 'text/plain', 'text/csv'].concat(OOXML_TYPES),
@@ -535,7 +546,7 @@ const MIME_POLICIES = deepFreezeCopy({
     maxHeaderLength: 1024,
     maxFilenameBytes: 140,
     maxFindings: 100,
-    polyglotWindowBytes: 4096
+    polyglotWindowBytes: 1024 * 1024 * 1024
   }),
   download: policyObject('download', {
     allowedTypes: null,
@@ -552,7 +563,7 @@ const MIME_POLICIES = deepFreezeCopy({
     maxHeaderLength: 1024,
     maxFilenameBytes: 120,
     maxFindings: 100,
-    polyglotWindowBytes: 4096
+    polyglotWindowBytes: 1024 * 1024 * 1024
   })
 });
 
@@ -577,7 +588,13 @@ function validMimePattern(value) {
   if (inspectHeaderText(value).kind !== null) return false;
   if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+\/[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(value)) return false;
   const parts = value.split('/');
-  return parts.length === 2 && parts[0].length > 0 && parts[1].length > 0;
+  if (parts.length !== 2 || parts[0].length === 0 || parts[1].length === 0) return false;
+  const typeHasWildcard = parts[0].includes('*');
+  const subtypeHasWildcard = parts[1].includes('*');
+  if (typeHasWildcard && parts[0] !== '*') return false;
+  if (subtypeHasWildcard && parts[1] !== '*') return false;
+  if (parts[0] === '*' && parts[1] !== '*') return false;
+  return true;
 }
 
 function normalizeMimeList(value, key) {
@@ -621,7 +638,7 @@ function validatePolicyShape(input) {
   if (output.maxHeaderLength !== undefined) assertSafeInteger(output.maxHeaderLength, 'maxHeaderLength', 64, 16384);
   if (output.maxFilenameBytes !== undefined) assertSafeInteger(output.maxFilenameBytes, 'maxFilenameBytes', 16, 1024);
   if (output.maxFindings !== undefined) assertSafeInteger(output.maxFindings, 'maxFindings', 0, 1000);
-  if (output.polyglotWindowBytes !== undefined) assertSafeInteger(output.polyglotWindowBytes, 'polyglotWindowBytes', 256, 65536);
+  if (output.polyglotWindowBytes !== undefined) assertSafeInteger(output.polyglotWindowBytes, 'polyglotWindowBytes', 256, 1024 * 1024 * 1024);
   return output;
 }
 
@@ -848,6 +865,8 @@ function parseContentType(value, options = {}) {
   const subtypePart = tokenAt(value, index, CODE.CONTENT_TYPE_SUBTYPE_INVALID, 'media subtype');
   const subtype = subtypePart.value.toLowerCase();
   index = subtypePart.end;
+  if (type.includes('*')) fail(CODE.CONTENT_TYPE_INVALID, 'Content-Type must not use a wildcard media type', type, 0);
+  if (subtype.includes('*')) fail(CODE.CONTENT_TYPE_INVALID, 'Content-Type must not use a wildcard media subtype', type + '/*', typePart.end + 1);
   const mediaType = type + '/' + subtype;
   const parameters = {};
   const parameterOrder = [];
@@ -976,9 +995,10 @@ function auditContentType(value, policyInput, options = {}) {
     }
   }
   if (parsed !== null) {
-    if (mimeMatches(parsed.mediaType, policy.denyTypes)) {
-      const active = ACTIVE_MIME_TYPES.includes(parsed.mediaType);
-      const executable = EXECUTABLE_MIME_TYPES.includes(parsed.mediaType);
+    const active = ACTIVE_MIME_TYPES.includes(parsed.mediaType);
+    const executable = EXECUTABLE_MIME_TYPES.includes(parsed.mediaType);
+    const denied = mimeMatches(parsed.mediaType, policy.denyTypes);
+    if ((active && policy.blockActiveContent) || (executable && policy.blockExecutables) || denied) {
       findings.push(finding(
         active ? CODE.ACTIVE_TYPE : executable ? CODE.EXECUTABLE_TYPE : CODE.CONTENT_TYPE_DISALLOWED,
         active ? 'active MIME type is forbidden by policy' : executable ? 'executable MIME type is forbidden by policy' : 'MIME type is explicitly denied by policy',
@@ -1009,12 +1029,12 @@ return __exports;
 
 const __mimecageModule6 = (() => {
 const { CODE } = __mimecageModule0;
-const { baseName, fail, integerOption, isBidiControlCodePoint, isC0OrC1CodePoint, isPlainObject, isUnicodeWhitespaceCodePoint, utf8Bytes, utf8Length } = __mimecageModule2;
+const { baseName, decodeUtf8Strict, fail, integerOption, isBidiControlCodePoint, isC0OrC1CodePoint, isPlainObject, isUnicodeWhitespaceCodePoint, utf8Bytes, utf8Length } = __mimecageModule2;
 const { finding } = __mimecageModule4;
 const EXECUTABLE_EXTENSIONS = Object.freeze([
   'exe', 'dll', 'com', 'scr', 'pif', 'bat', 'cmd', 'msi', 'msp', 'ps1', 'psm1',
   'vbs', 'vbe', 'jse', 'wsf', 'wsh', 'sh', 'bash', 'zsh', 'php', 'phtml', 'jar',
-  'apk', 'app', 'deb', 'rpm', 'wasm', 'class'
+  'apk', 'app', 'deb', 'rpm', 'wasm', 'class', 'jsp', 'jspx', 'asp', 'aspx', 'psd1'
 ]);
 
 const ACTIVE_EXTENSIONS = Object.freeze([
@@ -1031,6 +1051,89 @@ const WINDOWS_DEVICE_NAMES = Object.freeze([
   'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
   'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9'
 ]);
+
+function hexValue(code) {
+  if (code >= 48 && code <= 57) return code - 48;
+  if (code >= 65 && code <= 70) return code - 55;
+  if (code >= 97 && code <= 102) return code - 87;
+  return -1;
+}
+
+function decodePercentBytePass(bytes) {
+  const output = [];
+  let changed = false;
+  for (let index = 0; index < bytes.length; index += 1) {
+    if (bytes[index] === 37 && index + 2 < bytes.length) {
+      const high = hexValue(bytes[index + 1]);
+      const low = hexValue(bytes[index + 2]);
+      if (high !== -1 && low !== -1) {
+        output.push(high * 16 + low);
+        index += 2;
+        changed = true;
+        continue;
+      }
+    }
+    output.push(bytes[index]);
+  }
+  return { bytes: output, changed };
+}
+
+function percentDecodedBytes(value) {
+  if (!value.includes('%')) return null;
+  let bytes = Array.from(utf8Bytes(value));
+  let changed = false;
+  for (let pass = 0; pass < 2; pass += 1) {
+    const decoded = decodePercentBytePass(bytes);
+    if (!decoded.changed) break;
+    bytes = decoded.bytes;
+    changed = true;
+  }
+  return changed ? bytes : null;
+}
+
+function bytesContain(bytes, needle) {
+  if (needle.length === 0) return true;
+  for (let index = 0; index + needle.length <= bytes.length; index += 1) {
+    let same = true;
+    for (let offset = 0; offset < needle.length; offset += 1) {
+      if (bytes[index + offset] !== needle[offset]) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return true;
+  }
+  return false;
+}
+
+function percentEncodedAttackKinds(filename) {
+  const bytes = percentDecodedBytes(filename);
+  if (bytes === null) return Object.freeze([]);
+  const kinds = [];
+  if (bytes.includes(0) || bytes.some((byte) => byte > 0 && byte < 32)) kinds.push('control');
+  if (bytes.includes(47) || bytes.includes(58) || bytes.includes(92)) kinds.push('path');
+  if (bytesContain(bytes, [46, 46])) kinds.push('traversal');
+  const decoded = decodeUtf8Strict(new Uint8Array(bytes));
+  if (decoded !== null) {
+    for (let index = 0; index < decoded.length; index += 1) {
+      const codePoint = decoded.codePointAt(index);
+      if (codePoint > 0xffff) index += 1;
+      if (isBidiControlCodePoint(codePoint)) {
+        kinds.push('bidi');
+        break;
+      }
+    }
+  }
+  return Object.freeze(kinds);
+}
+
+function hasEncodedPathAttack(filename) {
+  return percentEncodedAttackKinds(filename).length > 0;
+}
+
+function findingCodes(findings) {
+  return findings.map((item) => item.code);
+}
 
 function extensionChain(filename) {
   const base = baseName(filename);
@@ -1080,6 +1183,22 @@ function inspectFilename(filename, options = {}) {
     if (isBidiControlCodePoint(codePoint)) {
       findings.push(finding(CODE.FILENAME_BIDI, 'filename contains a bidirectional control character', undefined, index));
       break;
+    }
+  }
+  const encodedKinds = percentEncodedAttackKinds(filename);
+  if (encodedKinds.length > 0) {
+    const present = findingCodes(findings);
+    if (encodedKinds.includes('control') && !present.includes(CODE.FILENAME_CONTROL)) {
+      findings.push(finding(CODE.FILENAME_CONTROL, 'filename contains a percent-encoded control character'));
+    }
+    if (encodedKinds.includes('path') && !present.includes(CODE.FILENAME_PATH)) {
+      findings.push(finding(CODE.FILENAME_PATH, 'filename contains a percent-encoded path separator'));
+    }
+    if (encodedKinds.includes('traversal') && !present.includes(CODE.PATH_TRAVERSAL)) {
+      findings.push(finding(CODE.PATH_TRAVERSAL, 'filename contains percent-encoded parent traversal text'));
+    }
+    if (encodedKinds.includes('bidi') && !present.includes(CODE.FILENAME_BIDI)) {
+      findings.push(finding(CODE.FILENAME_BIDI, 'filename contains a percent-encoded bidirectional control character'));
     }
   }
   if (/[. ]+$/u.test(base) || /[. ]+\.[^. ]+$/u.test(base)) {
@@ -1145,6 +1264,18 @@ function applyReservedDeviceGuard(value) {
   return value;
 }
 
+function neutralizeDoubleExtension(value) {
+  const chain = extensionChain(value);
+  if (chain.length < 2) return value;
+  const finalExtension = chain[chain.length - 1];
+  const previousExtension = chain[chain.length - 2];
+  const dangerousFinal = EXECUTABLE_EXTENSIONS.includes(finalExtension) || ACTIVE_EXTENSIONS.includes(finalExtension);
+  if (!dangerousFinal || (!SAFE_LURE_EXTENSIONS.includes(previousExtension) && EXECUTABLE_EXTENSIONS.includes(previousExtension))) return value;
+  const lastDot = value.lastIndexOf('.');
+  if (lastDot <= 0) return value;
+  return stripEdgeDotsAndSpaces(value.slice(0, lastDot).replaceAll('.', '_')) + value.slice(lastDot);
+}
+
 function sanitizeFilename(input, options = {}) {
   if (typeof input !== 'string') fail(CODE.INVALID_INPUT, 'filename must be a string');
   if (!isPlainObject(options)) fail(CODE.INVALID_INPUT, 'filename sanitize options must be a plain object');
@@ -1153,6 +1284,7 @@ function sanitizeFilename(input, options = {}) {
     fail(CODE.INVALID_POLICY, 'maxBytes must be an integer from 16 to 1024');
   }
   let unicode = input.normalize('NFKC');
+  if (hasEncodedPathAttack(unicode)) unicode = unicode.replaceAll('%', '_');
   let output = '';
   for (const char of unicode) {
     const codePoint = char.codePointAt(0);
@@ -1164,6 +1296,7 @@ function sanitizeFilename(input, options = {}) {
   output = removeTraversalDots(output);
   output = output.replace(/_+/gu, '_');
   output = stripEdgeDotsAndSpaces(output);
+  output = neutralizeDoubleExtension(output);
   output = applyReservedDeviceGuard(output);
   output = truncateUtf8(output, maxBytes);
   if (output === '') output = 'file';
@@ -1214,6 +1347,8 @@ const { parseContentType } = __mimecageModule5;
 const { resolveMimePolicy } = __mimecageModule3;
 const { finalizeAuditReport, finding } = __mimecageModule4;
 const { deepFreezeCopy, fail, inspectHeaderText, integerOption, isBidiControlCodePoint, isC0OrC1CodePoint, isPlainObject, isToken, isTokenCharCode, isUnicodeWhitespaceCodePoint, mimeMatches, normalizeExtension, utf8Bytes, utf8Length } = __mimecageModule2;
+const INLINE_ACTIVE_MIME_TYPES = new Set(ACTIVE_MIME_TYPES.concat(['application/pdf']));
+
 function dispositionInputProblem(value) {
   const inspection = inspectHeaderText(value);
   if (inspection.kind === null) return null;
@@ -1412,6 +1547,10 @@ function activeFilenameExtension(name) {
   return ACTIVE_EXTENSIONS.includes(extension) || EXECUTABLE_EXTENSIONS.includes(extension);
 }
 
+function comparableFilenameKey(name, maxBytes) {
+  return sanitizeFilename(name, { maxBytes }).ascii.toLowerCase().replace(/[-_]+/gu, '');
+}
+
 function auditContentDisposition(header, policyInput, options = {}) {
   const policy = resolveMimePolicy(policyInput === undefined ? 'download' : policyInput);
   if (!isPlainObject(options)) fail(CODE.INVALID_INPUT, 'audit options must be a plain object');
@@ -1439,7 +1578,7 @@ function auditContentDisposition(header, policyInput, options = {}) {
           findings.push(finding(CODE.CONTENT_TYPE_INVALID, 'inline audit Content-Type option is malformed'));
         }
       }
-      const activeMime = contentType !== null && (ACTIVE_MIME_TYPES.includes(contentType) || mimeMatches(contentType, policy.denyTypes));
+      const activeMime = contentType !== null && (INLINE_ACTIVE_MIME_TYPES.has(contentType) || mimeMatches(contentType, policy.denyTypes));
       const activeName = (parsed.filename !== null && activeFilenameExtension(parsed.filename)) || (parsed.filenameStar !== null && activeFilenameExtension(parsed.filenameStar));
       if (!policy.allowInline) {
         findings.push(finding(CODE.DISPOSITION_INLINE_ACTIVE, 'inline disposition is forbidden by policy'));
@@ -1461,8 +1600,10 @@ function auditContentDisposition(header, policyInput, options = {}) {
     if (parsed.filename !== null && parsed.filenameStar !== null) {
       const legacyExtension = normalizeExtension(parsed.filename);
       const modernExtension = normalizeExtension(parsed.filenameStar);
-      if (legacyExtension !== modernExtension) {
-        findings.push(finding(CODE.DISPOSITION_FILENAME_DIVERGENCE, 'filename and filename* extensions diverge', {
+      const legacyKey = comparableFilenameKey(parsed.filename, policy.maxFilenameBytes);
+      const modernKey = comparableFilenameKey(parsed.filenameStar, policy.maxFilenameBytes);
+      if (legacyExtension !== modernExtension || legacyKey !== modernKey) {
+        findings.push(finding(CODE.DISPOSITION_FILENAME_DIVERGENCE, 'filename and filename* identify divergent names', {
           filenameExtension: legacyExtension,
           filenameStarExtension: modernExtension
         }));
@@ -1519,6 +1660,8 @@ const META = [
   ['docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'DOCX document', 'document', ['docx']],
   ['xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'XLSX spreadsheet', 'document', ['xlsx']],
   ['pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'PPTX presentation', 'document', ['pptx']],
+  ['odt', 'application/vnd.oasis.opendocument.text', 'OpenDocument text', 'document', ['odt']],
+  ['epub', 'application/epub+zip', 'EPUB document', 'document', ['epub']],
   ['jar', 'application/java-archive', 'Java archive', 'executable', ['jar']],
   ['apk', 'application/vnd.android.package-archive', 'Android package', 'executable', ['apk']],
   ['gzip', 'application/gzip', 'gzip compressed data', 'archive', ['gz']],
@@ -1530,6 +1673,8 @@ const META = [
   ['rar', 'application/vnd.rar', 'RAR archive', 'archive', ['rar']],
   ['mp3', 'audio/mpeg', 'MP3 audio', 'media', ['mp3']],
   ['mp4', 'video/mp4', 'MP4 media', 'media', ['mp4', 'm4v']],
+  ['mov', 'video/quicktime', 'QuickTime media', 'media', ['mov', 'qt']],
+  ['avi', 'video/x-msvideo', 'AVI media', 'media', ['avi']],
   ['webm', 'video/webm', 'WebM or Matroska media', 'media', ['webm', 'mkv']],
   ['ogg', 'application/ogg', 'Ogg media', 'media', ['ogg', 'oga', 'ogv']],
   ['wav', 'audio/wav', 'WAV audio', 'media', ['wav']],
@@ -1545,6 +1690,9 @@ const META = [
   ['svg', 'image/svg+xml', 'SVG document', 'markup', ['svg']],
   ['xml', 'application/xml', 'XML document', 'markup', ['xml']],
   ['php', 'application/x-php', 'PHP script', 'script', ['php', 'phtml']],
+  ['jsp', 'application/x-jsp', 'JSP or ASP script', 'script', ['jsp', 'jspx', 'asp', 'aspx']],
+  ['batch', 'application/x-bat', 'Windows batch script', 'script', ['bat', 'cmd']],
+  ['powershell', 'application/x-powershell', 'PowerShell script', 'script', ['ps1', 'psm1', 'psd1']],
   ['shebang', 'text/x-shellscript', 'shebang script', 'script', ['sh', 'bash', 'zsh', 'py', 'pl', 'rb']]
 ];
 
@@ -1579,34 +1727,95 @@ function asciiAt(bytes, start, length) {
   return bytesToAscii(bytes, start, start + length);
 }
 
+function uint32be(bytes, offset) {
+  if (offset + 4 > bytes.length) return 0;
+  return (bytes[offset] * 0x1000000) + (bytes[offset + 1] << 16) + (bytes[offset + 2] << 8) + bytes[offset + 3];
+}
+
 function zipSubtype(bytes) {
-  const end = Math.min(bytes.length, 2048);
+  const end = Math.min(bytes.length, 4096);
   const android = indexOfAsciiCaseInsensitive(bytes, 'androidmanifest.xml', 0, end) !== -1 || indexOfAsciiCaseInsensitive(bytes, 'classes.dex', 0, end) !== -1;
   if (android) return 'apk';
   if (indexOfAsciiCaseInsensitive(bytes, 'word/', 0, end) !== -1) return 'docx';
   if (indexOfAsciiCaseInsensitive(bytes, 'xl/', 0, end) !== -1) return 'xlsx';
   if (indexOfAsciiCaseInsensitive(bytes, 'ppt/', 0, end) !== -1) return 'pptx';
+  if (indexOfAsciiCaseInsensitive(bytes, 'application/vnd.oasis.opendocument.text', 0, end) !== -1) return 'odt';
+  if (indexOfAsciiCaseInsensitive(bytes, 'application/epub+zip', 0, end) !== -1 || indexOfAsciiCaseInsensitive(bytes, 'meta-inf/container.xml', 0, end) !== -1) return 'epub';
   if (indexOfAsciiCaseInsensitive(bytes, 'meta-inf/manifest.mf', 0, end) !== -1) return 'jar';
   return 'zip';
 }
 
+function skipMarkupNoise(text, start) {
+  let index = start;
+  let consumed = 0;
+  while (index < text.length && consumed < 1024) {
+    const code = text.charCodeAt(index);
+    if (code === 32 || code === 9 || code === 10 || code === 13) {
+      index += 1;
+      consumed += 1;
+      continue;
+    }
+    if (text.startsWith('<!--', index)) {
+      const close = text.indexOf('-->', index + 4);
+      if (close === -1 || close + 3 - start > 1024) break;
+      consumed += close + 3 - index;
+      index = close + 3;
+      continue;
+    }
+    break;
+  }
+  return index;
+}
+
+function classifyMarkupText(text, start = 0) {
+  const index = skipMarkupNoise(text, start);
+  const lower = text.slice(index, index + 1024).toLowerCase();
+  if (lower.startsWith('<?php')) return 'php';
+  if (lower.startsWith('<%')) return 'jsp';
+  if (lower.startsWith('<?xml')) return lower.slice(0, 512).includes('<svg') ? 'svg' : 'xml';
+  if (lower.startsWith('<svg')) return 'svg';
+  if (lower.startsWith('<xsl')) return 'xml';
+  for (const tag of ['<!doctype', '<html', '<script', '<iframe', '<body', '<head', '<title', '<table', '<div', '<span']) {
+    if (lower.startsWith(tag)) return 'html';
+  }
+  return null;
+}
+
 function markupCandidate(bytes) {
-  let index = 0;
-  if (startsWithBytes(bytes, [0xef, 0xbb, 0xbf])) index = 3;
+  if (startsWithBytes(bytes, [0xff, 0xfe]) || startsWithBytes(bytes, [0xfe, 0xff])) return null;
+  const length = Math.min(bytes.length, 1200);
+  const text = bytesToAscii(bytes, 0, length);
+  const offset = startsWithBytes(bytes, [0xef, 0xbb, 0xbf]) ? 3 : 0;
+  return classifyMarkupText(text, offset);
+}
+
+function utf16MarkupCandidate(bytes) {
+  let encoding = null;
+  if (startsWithBytes(bytes, [0xff, 0xfe])) encoding = 'utf-16le';
+  else if (startsWithBytes(bytes, [0xfe, 0xff])) encoding = 'utf-16be';
+  if (encoding === null || bytes.length < 4) return null;
+  const available = Math.min(bytes.length - 2, 4096);
+  const evenLength = available - (available % 2);
+  try {
+    const text = new TextDecoder(encoding, { fatal: true }).decode(bytes.subarray(2, 2 + evenLength));
+    return classifyMarkupText(text, 0);
+  } catch {
+    return null;
+  }
+}
+
+function scriptCandidate(bytes) {
+  let index = startsWithBytes(bytes, [0xef, 0xbb, 0xbf]) ? 3 : 0;
   let skipped = 0;
-  while (index < bytes.length && skipped < 512 && (bytes[index] === 32 || bytes[index] === 9 || bytes[index] === 10 || bytes[index] === 13)) {
+  while (index < bytes.length && skipped < 64 && (bytes[index] === 32 || bytes[index] === 9 || bytes[index] === 10 || bytes[index] === 13)) {
     index += 1;
     skipped += 1;
   }
-  const end = Math.min(bytes.length, index + 512);
-  if (indexOfAsciiCaseInsensitive(bytes, '<?php', index, Math.min(end, index + 5)) === index) return 'php';
-  if (indexOfAsciiCaseInsensitive(bytes, '<?xml', index, Math.min(end, index + 5)) === index) {
-    return indexOfAsciiCaseInsensitive(bytes, '<svg', index, Math.min(bytes.length, index + 512)) !== -1 ? 'svg' : 'xml';
-  }
-  if (indexOfAsciiCaseInsensitive(bytes, '<svg', index, Math.min(end, index + 4)) === index) return 'svg';
-  for (const tag of ['<!doctype', '<html', '<script', '<iframe', '<body', '<head', '<title', '<table', '<div', '<span']) {
-    if (indexOfAsciiCaseInsensitive(bytes, tag, index, Math.min(end, index + tag.length)) === index) return 'html';
-  }
+  const lower = bytesToAscii(bytes, index, Math.min(bytes.length, index + 256)).toLowerCase();
+  if (lower.startsWith('<%')) return 'jsp';
+  if (lower.startsWith('@echo') || lower.startsWith('echo ')) return 'batch';
+  if (/^powershell(?:\.exe)?(?:\s|$)/u.test(lower) || /^pwsh(?:\.exe)?(?:\s|$)/u.test(lower)) return 'powershell';
+  if (lower.startsWith('invoke-expression') || lower.startsWith('iex ') || lower.startsWith('iex(')) return 'powershell';
   return null;
 }
 
@@ -1645,20 +1854,36 @@ function validMp3Frame(bytes) {
   return version !== 1 && layer !== 0 && bitrate !== 15 && sampleRate !== 3;
 }
 
+function validRiff(bytes) {
+  if (!startsWithAscii(bytes, 'RIFF') || bytes.length < 12) return false;
+  const size = bytes[4] | (bytes[5] << 8) | (bytes[6] << 16) | (bytes[7] << 24);
+  return size >= 4;
+}
+
 function detectPrimary(bytes) {
   if (bytes.length === 0) return { id: 'empty', mime: 'application/octet-stream', label: 'empty input', family: 'empty', extensions: Object.freeze([]) };
-  const markup = markupCandidate(bytes);
+  const markup = markupCandidate(bytes) || utf16MarkupCandidate(bytes);
   if (markup !== null) return metaFor(markup);
+  const script = scriptCandidate(bytes);
+  if (script !== null) return metaFor(script);
   if (startsWithBytes(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return metaFor('png');
   if (startsWithBytes(bytes, [0xff, 0xd8, 0xff])) return metaFor('jpeg');
   if (startsWithAscii(bytes, 'GIF87a') || startsWithAscii(bytes, 'GIF89a')) return metaFor('gif');
-  if (startsWithAscii(bytes, 'RIFF') && asciiAt(bytes, 8, 4) === 'WEBP') return metaFor('webp');
-  if (startsWithAscii(bytes, 'RIFF') && asciiAt(bytes, 8, 4) === 'WAVE') return metaFor('wav');
+  if (validRiff(bytes)) {
+    const form = asciiAt(bytes, 8, 4);
+    if (form === 'WEBP') return metaFor('webp');
+    if (form === 'WAVE') return metaFor('wav');
+    if (form === 'AVI ') return metaFor('avi');
+  }
   if (asciiAt(bytes, 4, 4) === 'ftyp') {
-    const brand = asciiAt(bytes, 8, 4).toLowerCase();
-    if (brand === 'avif' || brand === 'avis') return metaFor('avif');
-    if (brand === 'heic' || brand === 'heix' || brand === 'hevc' || brand === 'hevx' || brand === 'heim' || brand === 'heis' || brand === 'hevm' || brand === 'hevs' || brand === 'mif1' || brand === 'msf1') return metaFor('heif');
-    if (brand === 'isom' || brand === 'iso2' || brand === 'mp41' || brand === 'mp42' || brand === 'avc1' || brand === 'm4v ' || brand === 'm4a ' || brand === 'mmp4') return metaFor('mp4');
+    const boxSize = uint32be(bytes, 0);
+    if (boxSize >= 16 && boxSize <= 4096) {
+      const brand = asciiAt(bytes, 8, 4).toLowerCase();
+      if (brand === 'avif' || brand === 'avis') return metaFor('avif');
+      if (brand === 'heic' || brand === 'heix' || brand === 'hevc' || brand === 'hevx' || brand === 'heim' || brand === 'heis' || brand === 'hevm' || brand === 'hevs' || brand === 'mif1' || brand === 'msf1') return metaFor('heif');
+      if (brand === 'qt  ') return metaFor('mov');
+      if (brand === 'isom' || brand === 'iso2' || brand === 'mp41' || brand === 'mp42' || brand === 'avc1' || brand === 'm4v ' || brand === 'm4a ' || brand === 'mmp4') return metaFor('mp4');
+    }
   }
   if (startsWithAscii(bytes, 'BM')) return metaFor('bmp');
   if (startsWithBytes(bytes, [0x00, 0x00, 0x01, 0x00])) return metaFor('ico');
@@ -1681,8 +1906,15 @@ function detectPrimary(bytes) {
   if (startsWithBytes(bytes, [0x00, 0x61, 0x73, 0x6d])) return metaFor('wasm');
   if (startsWithBytes(bytes, [0x7f, 0x45, 0x4c, 0x46])) return metaFor('elf');
   if (startsWithBytes(bytes, [0xfe, 0xed, 0xfa, 0xce]) || startsWithBytes(bytes, [0xfe, 0xed, 0xfa, 0xcf]) || startsWithBytes(bytes, [0xce, 0xfa, 0xed, 0xfe]) || startsWithBytes(bytes, [0xcf, 0xfa, 0xed, 0xfe])) return metaFor('macho');
+  if (startsWithBytes(bytes, [0xca, 0xfe, 0xba, 0xbf])) return metaFor('macho');
+  if (startsWithBytes(bytes, [0xca, 0xfe, 0xba, 0xbe])) {
+    if (bytes.length >= 8) {
+      const countOrVersion = uint32be(bytes, 4);
+      if (countOrVersion >= 1 && countOrVersion <= 32) return metaFor('macho');
+    }
+    return metaFor('java-class');
+  }
   if (startsWithBytes(bytes, [0x4d, 0x5a])) return metaFor('pe');
-  if (startsWithBytes(bytes, [0xca, 0xfe, 0xba, 0xbe])) return metaFor('java-class');
   if (startsWithAscii(bytes, 'SQLite format 3') && bytes.length >= 16 && bytes[15] === 0) return metaFor('sqlite');
   if (startsWithAscii(bytes, '#!')) return metaFor('shebang');
   if (validUtf8Text(bytes)) return metaFor('text');
@@ -1695,7 +1927,9 @@ const POLYGLOT_NEEDLES = [
   { id: 'svg', mime: 'image/svg+xml', family: 'markup', needle: '<svg', insensitive: true },
   { id: 'iframe', mime: 'text/html', family: 'markup', needle: '<iframe', insensitive: true },
   { id: 'doctype', mime: 'text/html', family: 'markup', needle: '<!doctype', insensitive: true },
+  { id: 'xml', mime: 'application/xml', family: 'markup', needle: '<?xml', insensitive: true },
   { id: 'php', mime: 'application/x-php', family: 'script', needle: '<?php', insensitive: true },
+  { id: 'jsp', mime: 'application/x-jsp', family: 'script', needle: '<%', insensitive: true },
   { id: 'pdf', mime: 'application/pdf', family: 'document', needle: '%PDF-', insensitive: false },
   { id: 'zip', mime: 'application/zip', family: 'archive', bytes: [0x50, 0x4b, 0x03, 0x04] },
   { id: 'elf', mime: 'application/x-elf', family: 'executable', bytes: [0x7f, 0x45, 0x4c, 0x46] },
@@ -1705,29 +1939,106 @@ const POLYGLOT_NEEDLES = [
   { id: 'macho', mime: 'application/x-mach-binary', family: 'executable', bytes: [0xcf, 0xfa, 0xed, 0xfe] },
   { id: 'macho', mime: 'application/x-mach-binary', family: 'executable', bytes: [0xce, 0xfa, 0xed, 0xfe] },
   { id: 'macho', mime: 'application/x-mach-binary', family: 'executable', bytes: [0xfe, 0xed, 0xfa, 0xcf] },
-  { id: 'macho', mime: 'application/x-mach-binary', family: 'executable', bytes: [0xfe, 0xed, 0xfa, 0xce] }
+  { id: 'macho', mime: 'application/x-mach-binary', family: 'executable', bytes: [0xfe, 0xed, 0xfa, 0xce] },
+  { id: 'macho', mime: 'application/x-mach-binary', family: 'executable', bytes: [0xca, 0xfe, 0xba, 0xbf] }
 ];
+
+function utf16Pattern(value, endian) {
+  const output = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (endian === 'le') output.push(code, 0);
+    else output.push(0, code);
+  }
+  return output;
+}
+
+function compileAutomaton(entries) {
+  const gotoTable = [new Map()];
+  const failure = [0];
+  const outputs = [[]];
+  for (const entry of entries) {
+    let state = 0;
+    for (const byte of entry.bytes) {
+      if (!gotoTable[state].has(byte)) {
+        gotoTable[state].set(byte, gotoTable.length);
+        gotoTable.push(new Map());
+        failure.push(0);
+        outputs.push([]);
+      }
+      state = gotoTable[state].get(byte);
+    }
+    outputs[state].push(entry);
+  }
+  const queue = [];
+  for (const next of gotoTable[0].values()) queue.push(next);
+  for (let cursor = 0; cursor < queue.length; cursor += 1) {
+    const state = queue[cursor];
+    for (const [byte, next] of gotoTable[state]) {
+      let fallback = failure[state];
+      while (fallback !== 0 && !gotoTable[fallback].has(byte)) fallback = failure[fallback];
+      const target = gotoTable[fallback].has(byte) ? gotoTable[fallback].get(byte) : 0;
+      failure[next] = target === next ? 0 : target;
+      outputs[next] = outputs[next].concat(outputs[failure[next]]);
+      queue.push(next);
+    }
+  }
+  const transitions = [];
+  for (let state = 0; state < gotoTable.length; state += 1) {
+    const row = new Uint16Array(256);
+    for (let byte = 0; byte < 256; byte += 1) {
+      let fallback = state;
+      while (fallback !== 0 && !gotoTable[fallback].has(byte)) fallback = failure[fallback];
+      row[byte] = gotoTable[fallback].has(byte) ? gotoTable[fallback].get(byte) : 0;
+    }
+    transitions.push(row);
+  }
+  return { transitions, outputs };
+}
+
+function scanCompiled(bytes, compiled, start, end, lowercase, visit) {
+  let state = 0;
+  for (let index = start; index < end; index += 1) {
+    let byte = bytes[index];
+    if (lowercase && byte >= 65 && byte <= 90) byte += 32;
+    state = compiled.transitions[state][byte];
+    if (compiled.outputs[state].length > 0) {
+      for (const entry of compiled.outputs[state]) visit(entry.item, index - entry.bytes.length + 1);
+    }
+  }
+}
+
+function needleAutomata() {
+  const insensitive = [];
+  const sensitive = [];
+  for (const item of POLYGLOT_NEEDLES) {
+    if (item.insensitive) {
+      const needle = item.needle.toLowerCase();
+      insensitive.push({ item, bytes: asciiBytes(needle) });
+      insensitive.push({ item, bytes: utf16Pattern(needle, 'le') });
+      insensitive.push({ item, bytes: utf16Pattern(needle, 'be') });
+    } else if (item.needle) {
+      sensitive.push({ item, bytes: asciiBytes(item.needle) });
+    } else {
+      sensitive.push({ item, bytes: item.bytes });
+    }
+  }
+  return {
+    insensitive: compileAutomaton(insensitive),
+    sensitive: compileAutomaton(sensitive)
+  };
+}
+
+const AUTOMATA = needleAutomata();
 
 function hasPeContext(bytes, position) {
   if (position + 64 > bytes.length) return false;
   const peOffset = bytes[position + 60] | (bytes[position + 61] << 8) | (bytes[position + 62] << 16) | (bytes[position + 63] << 24);
   if (peOffset > 0 && position + peOffset + 4 <= bytes.length && peOffset < 1024) {
     const at = position + peOffset;
-    if (bytes[at] === 0x50 && bytes[at + 1] === 0x45 && bytes[at + 2] === 0 && bytes[at + 3] === 0) return true;
+    return bytes[at] === 0x50 && bytes[at + 1] === 0x45 && bytes[at + 2] === 0 && bytes[at + 3] === 0;
   }
-  return indexOfAsciiCaseInsensitive(bytes, 'this program', position, Math.min(bytes.length, position + 256)) !== -1;
-}
-
-function scanNeedle(bytes, item, start, end) {
-  if (item.bytes) {
-    let position = indexOfBytes(bytes, item.bytes, start, end);
-    while (position !== -1) {
-      if (!item.requirePeContext || hasPeContext(bytes, position)) return position;
-      position = indexOfBytes(bytes, item.bytes, position + 1, end);
-    }
-    return -1;
-  }
-  return item.insensitive ? indexOfAsciiCaseInsensitive(bytes, item.needle, start, end) : indexOfBytes(bytes, asciiBytes(item.needle), start, end);
+  return false;
 }
 
 function ignoreCandidate(primary, candidate, position) {
@@ -1739,27 +2050,72 @@ function ignoreCandidate(primary, candidate, position) {
   return false;
 }
 
+function pdfNameTerminator(byte) {
+  return byte <= 32 || byte === 37 || byte === 40 || byte === 41 || byte === 47 || byte === 60 || byte === 62 || byte === 91 || byte === 93 || byte === 123 || byte === 125;
+}
+
+function hexValue(byte) {
+  if (byte >= 48 && byte <= 57) return byte - 48;
+  if (byte >= 65 && byte <= 70) return byte - 55;
+  if (byte >= 97 && byte <= 102) return byte - 87;
+  return -1;
+}
+
+function readPdfName(bytes, slash, end) {
+  const chars = [];
+  let index = slash + 1;
+  while (index < end && !pdfNameTerminator(bytes[index]) && chars.length < 32) {
+    let byte = bytes[index];
+    if (byte === 35 && index + 2 < end) {
+      const high = hexValue(bytes[index + 1]);
+      const low = hexValue(bytes[index + 2]);
+      if (high !== -1 && low !== -1) {
+        byte = high * 16 + low;
+        index += 2;
+      }
+    }
+    if (byte < 33 || byte > 126) break;
+    chars.push(String.fromCharCode(byte));
+    index += 1;
+  }
+  return chars.join('');
+}
+
+function scanPdfActiveNames(bytes, start, end, visit) {
+  for (let index = start; index < end; index += 1) {
+    if (bytes[index] !== 47) continue;
+    const name = readPdfName(bytes, index, end);
+    if (name === 'JS' || name === 'JavaScript') {
+      visit({ id: 'pdf-javascript', mime: 'application/pdf', family: 'document' }, index);
+    } else if (name === 'OpenAction' || name === 'AA') {
+      visit({ id: 'pdf-action', mime: 'application/pdf', family: 'document' }, index);
+    }
+  }
+}
+
+function scanRanges(bytes, windowBytes) {
+  const window = Math.max(16, Math.min(windowBytes, bytes.length));
+  if (bytes.length <= window || window * 2 >= bytes.length) return [[0, bytes.length, 'body']];
+  return [[0, window, 'header'], [bytes.length - window, bytes.length, 'trailer']];
+}
+
 function scanPolyglot(bytes, primary, windowBytes) {
   const findings = [];
-  const window = Math.max(16, Math.min(windowBytes, bytes.length));
-  const ranges = [];
-  ranges.push([0, window, 'header']);
-  if (bytes.length > window) ranges.push([Math.max(window, bytes.length - window), bytes.length, 'trailer']);
-  const seen = new Set();
-  for (const range of ranges) {
-    for (const item of POLYGLOT_NEEDLES) {
-      const position = scanNeedle(bytes, item, range[0], range[1]);
-      if (position === -1) continue;
-      if (ignoreCandidate(primary, item, position)) continue;
-      const key = item.id + ':' + position;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      findings.push({
-        type: item.id,
-        mime: item.mime,
-        offset: position,
-        region: range[2]
-      });
+  const seenTypes = new Set();
+  const accept = (item, position, region) => {
+    if (seenTypes.has(item.id)) return;
+    if (ignoreCandidate(primary, item, position)) return;
+    if (item.requirePeContext && !hasPeContext(bytes, position)) return;
+    seenTypes.add(item.id);
+    findings.push({ type: item.id, mime: item.mime, offset: position, region });
+  };
+  const pdfNeedle = asciiBytes('%PDF-');
+  for (const range of scanRanges(bytes, windowBytes)) {
+    const region = range[2];
+    scanCompiled(bytes, AUTOMATA.insensitive, range[0], range[1], true, (item, position) => accept(item, position, region));
+    scanCompiled(bytes, AUTOMATA.sensitive, range[0], range[1], false, (item, position) => accept(item, position, region));
+    if (primary.id === 'pdf' || indexOfBytes(bytes, pdfNeedle, range[0], range[1]) !== -1) {
+      scanPdfActiveNames(bytes, range[0], range[1], (item, position) => accept(item, position, region));
     }
   }
   findings.sort((a, b) => a.offset - b.offset || (a.type < b.type ? -1 : a.type > b.type ? 1 : 0));
@@ -1769,7 +2125,7 @@ function scanPolyglot(bytes, primary, windowBytes) {
 function sniffBytes(input, options = {}) {
   if (!isPlainObject(options)) fail(CODE.INVALID_INPUT, 'sniff options must be a plain object');
   const maxBytes = integerOption(options, 'maxBytes', 10 * 1024 * 1024, 1, 1024 * 1024 * 1024);
-  const polyglotWindowBytes = integerOption(options, 'polyglotWindowBytes', 4096, 16, 65536);
+  const polyglotWindowBytes = integerOption(options, 'polyglotWindowBytes', 1024 * 1024 * 1024, 16, 1024 * 1024 * 1024);
   const bytes = copyBytes(input, maxBytes);
   const primary = detectPrimary(bytes);
   const matches = [];
@@ -1781,7 +2137,7 @@ function sniffBytes(input, options = {}) {
       family: primary.family,
       offset: 0
     });
-    if (primary.id === 'docx' || primary.id === 'xlsx' || primary.id === 'pptx' || primary.id === 'jar' || primary.id === 'apk') {
+    if (primary.id === 'docx' || primary.id === 'xlsx' || primary.id === 'pptx' || primary.id === 'odt' || primary.id === 'epub' || primary.id === 'jar' || primary.id === 'apk') {
       matches.push({ type: 'zip', mime: 'application/zip', label: 'ZIP archive', family: 'archive', offset: 0 });
     }
   }
@@ -1821,7 +2177,7 @@ const { finalizeAuditReport, finding } = __mimecageModule4;
 const { sniffBytes } = __mimecageModule8;
 const { isPlainObject, mimeMatches, normalizeExtension } = __mimecageModule2;
 const CONTENT_TYPE_ALIASES = Object.freeze({
-  jpeg: ['image/jpeg', 'image/pjpeg'],
+  jpeg: ['image/jpeg', 'image/jpg', 'image/pjpeg'],
   ico: ['image/x-icon', 'image/vnd.microsoft.icon'],
   avif: ['image/avif', 'image/avif-sequence'],
   heif: ['image/heif', 'image/heic', 'image/heif-sequence'],
@@ -1840,7 +2196,16 @@ const CONTENT_TYPE_ALIASES = Object.freeze({
   wasm: ['application/wasm'],
   'java-class': ['application/x-java-class'],
   jar: ['application/java-archive'],
-  apk: ['application/vnd.android.package-archive']
+  apk: ['application/vnd.android.package-archive'],
+  wav: ['audio/wav', 'audio/x-wav', 'audio/wave'],
+  zip: ['application/zip', 'application/x-zip-compressed'],
+  mov: ['video/quicktime'],
+  avi: ['video/x-msvideo', 'video/avi'],
+  odt: ['application/vnd.oasis.opendocument.text'],
+  epub: ['application/epub+zip'],
+  jsp: ['application/x-jsp', 'text/x-jsp'],
+  batch: ['application/x-bat', 'text/x-batch'],
+  powershell: ['application/x-powershell', 'text/x-powershell']
 });
 
 function compatibleMime(sniff, mediaType) {
@@ -1870,9 +2235,10 @@ function addCaughtParseFinding(findings, error, fallbackCode, fallbackMessage) {
 }
 
 function addMimePolicyFindings(findings, parsed, policy) {
-  if (mimeMatches(parsed.mediaType, policy.denyTypes)) {
-    const active = ACTIVE_MIME_TYPES.includes(parsed.mediaType);
-    const executable = EXECUTABLE_MIME_TYPES.includes(parsed.mediaType);
+  const active = ACTIVE_MIME_TYPES.includes(parsed.mediaType);
+  const executable = EXECUTABLE_MIME_TYPES.includes(parsed.mediaType);
+  const denied = mimeMatches(parsed.mediaType, policy.denyTypes);
+  if ((active && policy.blockActiveContent) || (executable && policy.blockExecutables) || denied) {
     findings.push(finding(
       active ? CODE.ACTIVE_TYPE : executable ? CODE.EXECUTABLE_TYPE : CODE.CONTENT_TYPE_DISALLOWED,
       active ? 'active MIME type is forbidden by policy' : executable ? 'executable MIME type is forbidden by policy' : 'MIME type is explicitly denied by policy',

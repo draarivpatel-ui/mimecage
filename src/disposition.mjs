@@ -6,6 +6,8 @@ import { resolveMimePolicy } from './policy.mjs';
 import { finalizeAuditReport, finding } from './report.mjs';
 import { deepFreezeCopy, fail, inspectHeaderText, integerOption, isBidiControlCodePoint, isC0OrC1CodePoint, isPlainObject, isToken, isTokenCharCode, isUnicodeWhitespaceCodePoint, mimeMatches, normalizeExtension, utf8Bytes, utf8Length } from './utils.mjs';
 
+const INLINE_ACTIVE_MIME_TYPES = new Set(ACTIVE_MIME_TYPES.concat(['application/pdf']));
+
 function dispositionInputProblem(value) {
   const inspection = inspectHeaderText(value);
   if (inspection.kind === null) return null;
@@ -204,6 +206,10 @@ function activeFilenameExtension(name) {
   return ACTIVE_EXTENSIONS.includes(extension) || EXECUTABLE_EXTENSIONS.includes(extension);
 }
 
+function comparableFilenameKey(name, maxBytes) {
+  return sanitizeFilename(name, { maxBytes }).ascii.toLowerCase().replace(/[-_]+/gu, '');
+}
+
 export function auditContentDisposition(header, policyInput, options = {}) {
   const policy = resolveMimePolicy(policyInput === undefined ? 'download' : policyInput);
   if (!isPlainObject(options)) fail(CODE.INVALID_INPUT, 'audit options must be a plain object');
@@ -231,7 +237,7 @@ export function auditContentDisposition(header, policyInput, options = {}) {
           findings.push(finding(CODE.CONTENT_TYPE_INVALID, 'inline audit Content-Type option is malformed'));
         }
       }
-      const activeMime = contentType !== null && (ACTIVE_MIME_TYPES.includes(contentType) || mimeMatches(contentType, policy.denyTypes));
+      const activeMime = contentType !== null && (INLINE_ACTIVE_MIME_TYPES.has(contentType) || mimeMatches(contentType, policy.denyTypes));
       const activeName = (parsed.filename !== null && activeFilenameExtension(parsed.filename)) || (parsed.filenameStar !== null && activeFilenameExtension(parsed.filenameStar));
       if (!policy.allowInline) {
         findings.push(finding(CODE.DISPOSITION_INLINE_ACTIVE, 'inline disposition is forbidden by policy'));
@@ -253,8 +259,10 @@ export function auditContentDisposition(header, policyInput, options = {}) {
     if (parsed.filename !== null && parsed.filenameStar !== null) {
       const legacyExtension = normalizeExtension(parsed.filename);
       const modernExtension = normalizeExtension(parsed.filenameStar);
-      if (legacyExtension !== modernExtension) {
-        findings.push(finding(CODE.DISPOSITION_FILENAME_DIVERGENCE, 'filename and filename* extensions diverge', {
+      const legacyKey = comparableFilenameKey(parsed.filename, policy.maxFilenameBytes);
+      const modernKey = comparableFilenameKey(parsed.filenameStar, policy.maxFilenameBytes);
+      if (legacyExtension !== modernExtension || legacyKey !== modernKey) {
+        findings.push(finding(CODE.DISPOSITION_FILENAME_DIVERGENCE, 'filename and filename* identify divergent names', {
           filenameExtension: legacyExtension,
           filenameStarExtension: modernExtension
         }));

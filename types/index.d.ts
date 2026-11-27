@@ -121,7 +121,7 @@ export interface PolyglotFinding {
   readonly type: string;
   readonly mime: string;
   readonly offset: number;
-  readonly region: 'header' | 'trailer';
+  readonly region: 'header' | 'trailer' | 'body';
 }
 
 export interface PolyglotReport {

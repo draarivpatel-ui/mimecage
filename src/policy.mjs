@@ -58,7 +58,7 @@ export const MIME_POLICIES = deepFreezeCopy({
     maxHeaderLength: 1024,
     maxFilenameBytes: 120,
     maxFindings: 100,
-    polyglotWindowBytes: 4096
+    polyglotWindowBytes: 1024 * 1024 * 1024
   }),
   avatar: policyObject('avatar', {
     allowedTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
@@ -75,7 +75,7 @@ export const MIME_POLICIES = deepFreezeCopy({
     maxHeaderLength: 1024,
     maxFilenameBytes: 100,
     maxFindings: 100,
-    polyglotWindowBytes: 4096
+    polyglotWindowBytes: 1024 * 1024 * 1024
   }),
   document: policyObject('document', {
     allowedTypes: ['application/pdf', 'text/plain', 'text/csv'].concat(OOXML_TYPES),
@@ -92,7 +92,7 @@ export const MIME_POLICIES = deepFreezeCopy({
     maxHeaderLength: 1024,
     maxFilenameBytes: 140,
     maxFindings: 100,
-    polyglotWindowBytes: 4096
+    polyglotWindowBytes: 1024 * 1024 * 1024
   }),
   download: policyObject('download', {
     allowedTypes: null,
@@ -109,7 +109,7 @@ export const MIME_POLICIES = deepFreezeCopy({
     maxHeaderLength: 1024,
     maxFilenameBytes: 120,
     maxFindings: 100,
-    polyglotWindowBytes: 4096
+    polyglotWindowBytes: 1024 * 1024 * 1024
   })
 });
 
@@ -134,7 +134,13 @@ function validMimePattern(value) {
   if (inspectHeaderText(value).kind !== null) return false;
   if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+\/[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(value)) return false;
   const parts = value.split('/');
-  return parts.length === 2 && parts[0].length > 0 && parts[1].length > 0;
+  if (parts.length !== 2 || parts[0].length === 0 || parts[1].length === 0) return false;
+  const typeHasWildcard = parts[0].includes('*');
+  const subtypeHasWildcard = parts[1].includes('*');
+  if (typeHasWildcard && parts[0] !== '*') return false;
+  if (subtypeHasWildcard && parts[1] !== '*') return false;
+  if (parts[0] === '*' && parts[1] !== '*') return false;
+  return true;
 }
 
 function normalizeMimeList(value, key) {
@@ -178,7 +184,7 @@ function validatePolicyShape(input) {
   if (output.maxHeaderLength !== undefined) assertSafeInteger(output.maxHeaderLength, 'maxHeaderLength', 64, 16384);
   if (output.maxFilenameBytes !== undefined) assertSafeInteger(output.maxFilenameBytes, 'maxFilenameBytes', 16, 1024);
   if (output.maxFindings !== undefined) assertSafeInteger(output.maxFindings, 'maxFindings', 0, 1000);
-  if (output.polyglotWindowBytes !== undefined) assertSafeInteger(output.polyglotWindowBytes, 'polyglotWindowBytes', 256, 65536);
+  if (output.polyglotWindowBytes !== undefined) assertSafeInteger(output.polyglotWindowBytes, 'polyglotWindowBytes', 256, 1024 * 1024 * 1024);
   return output;
 }
 

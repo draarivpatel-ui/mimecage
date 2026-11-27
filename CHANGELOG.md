@@ -12,7 +12,7 @@ The format is based on Keep a Changelog, and this project uses semantic versioni
 - Protection against CRLF, NUL, control, bidi, Unicode whitespace, duplicate parameter, dangerous charset, and multipart boundary attacks
 - Magic-byte recognition for more than 30 file families
 - Simultaneous Content-Type, filename, extension, and byte mismatch detection
-- Bounded header and trailer polyglot detection
+- Full-input polyglot detection by default, with optional bounded header and trailer windows
 - GIFAR, image plus HTML, image plus PHP, and PDF plus ZIP regression coverage
 - RFC 6266 and RFC 5987 Content-Disposition parser, builder, and auditor
 - Legacy and extended filename divergence detection

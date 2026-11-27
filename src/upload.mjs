@@ -8,7 +8,7 @@ import { sniffBytes } from './sniff.mjs';
 import { isPlainObject, mimeMatches, normalizeExtension } from './utils.mjs';
 
 const CONTENT_TYPE_ALIASES = Object.freeze({
-  jpeg: ['image/jpeg', 'image/pjpeg'],
+  jpeg: ['image/jpeg', 'image/jpg', 'image/pjpeg'],
   ico: ['image/x-icon', 'image/vnd.microsoft.icon'],
   avif: ['image/avif', 'image/avif-sequence'],
   heif: ['image/heif', 'image/heic', 'image/heif-sequence'],
@@ -27,7 +27,16 @@ const CONTENT_TYPE_ALIASES = Object.freeze({
   wasm: ['application/wasm'],
   'java-class': ['application/x-java-class'],
   jar: ['application/java-archive'],
-  apk: ['application/vnd.android.package-archive']
+  apk: ['application/vnd.android.package-archive'],
+  wav: ['audio/wav', 'audio/x-wav', 'audio/wave'],
+  zip: ['application/zip', 'application/x-zip-compressed'],
+  mov: ['video/quicktime'],
+  avi: ['video/x-msvideo', 'video/avi'],
+  odt: ['application/vnd.oasis.opendocument.text'],
+  epub: ['application/epub+zip'],
+  jsp: ['application/x-jsp', 'text/x-jsp'],
+  batch: ['application/x-bat', 'text/x-batch'],
+  powershell: ['application/x-powershell', 'text/x-powershell']
 });
 
 function compatibleMime(sniff, mediaType) {
@@ -57,9 +66,10 @@ function addCaughtParseFinding(findings, error, fallbackCode, fallbackMessage) {
 }
 
 function addMimePolicyFindings(findings, parsed, policy) {
-  if (mimeMatches(parsed.mediaType, policy.denyTypes)) {
-    const active = ACTIVE_MIME_TYPES.includes(parsed.mediaType);
-    const executable = EXECUTABLE_MIME_TYPES.includes(parsed.mediaType);
+  const active = ACTIVE_MIME_TYPES.includes(parsed.mediaType);
+  const executable = EXECUTABLE_MIME_TYPES.includes(parsed.mediaType);
+  const denied = mimeMatches(parsed.mediaType, policy.denyTypes);
+  if ((active && policy.blockActiveContent) || (executable && policy.blockExecutables) || denied) {
     findings.push(finding(
       active ? CODE.ACTIVE_TYPE : executable ? CODE.EXECUTABLE_TYPE : CODE.CONTENT_TYPE_DISALLOWED,
       active ? 'active MIME type is forbidden by policy' : executable ? 'executable MIME type is forbidden by policy' : 'MIME type is explicitly denied by policy',
