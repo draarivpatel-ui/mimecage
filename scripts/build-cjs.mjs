@@ -158,7 +158,7 @@ function transformModule(name, source, moduleVariables) {
 const fileNames = (await readdir(sourceDirectory)).filter((name) => name.endsWith('.mjs')).sort();
 if (!fileNames.includes('index.mjs')) throw new Error('src/index.mjs is missing');
 const sources = new Map();
-for (const name of fileNames) sources.set(name, await readFile(path.join(sourceDirectory, name), 'utf8'));
+for (const name of fileNames) sources.set(name, (await readFile(path.join(sourceDirectory, name), 'utf8')).replace(/\r\n?/g, '\n'));
 const moduleMap = new Map();
 for (const [name, source] of sources.entries()) moduleMap.set(name, { name, source, imports: readImports(source) });
 const ordered = topoSort(moduleMap);
