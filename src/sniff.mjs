@@ -58,6 +58,454 @@ function metaFor(id) {
   return { id: row[0], mime: row[1], label: row[2], family: row[3], extensions: row[4] };
 }
 
+const HTML_TAG_NAMES = new Set([
+  'a', 'abbr', 'address', 'area', 'article', 'aside', 'audio', 'b', 'base', 'bdi', 'bdo',
+  'blockquote', 'body', 'br', 'button', 'canvas', 'caption', 'cite', 'code', 'col', 'colgroup',
+  'data', 'datalist', 'dd', 'del', 'details', 'dfn', 'dialog', 'div', 'dl', 'dt', 'em', 'embed',
+  'fieldset', 'figcaption', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'head', 'header', 'hgroup', 'hr', 'html', 'i', 'iframe', 'img', 'input', 'ins', 'kbd',
+  'label', 'legend', 'li', 'link', 'main', 'map', 'mark', 'math', 'menu', 'meta', 'meter',
+  'nav', 'noscript', 'object', 'ol', 'optgroup', 'option', 'output', 'p', 'picture', 'portal',
+  'pre', 'progress', 'q', 'rp', 'rt', 'ruby', 's', 'samp', 'script', 'search', 'section',
+  'select', 'slot', 'small', 'source', 'span', 'strong', 'style', 'sub', 'summary', 'sup',
+  'svg', 'table', 'tbody', 'td', 'template', 'textarea', 'tfoot', 'th', 'thead', 'time',
+  'title', 'tr', 'track', 'u', 'ul', 'var', 'video', 'wbr', 'xmp', 'applet', 'frame',
+  'frameset', 'marquee', 'plaintext'
+]);
+
+const POLYGLOT_SPECIFIC_TAGS = new Set(['script', 'iframe', 'svg']);
+
+function asciiLowerCode(code) {
+  return code >= 65 && code <= 90 ? code + 32 : code;
+}
+
+function isAsciiAlpha(code) {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isHtmlNameCharCode(code) {
+  return isAsciiAlpha(code) || (code >= 48 && code <= 57) || code === 58 || code === 95 || code === 45 || code === 46;
+}
+
+function isHtmlSpaceCode(code) {
+  return code === 9 || code === 10 || code === 12 || code === 13 || code === 32;
+}
+
+function isTagDelimiter(code) {
+  return isHtmlSpaceCode(code) || code === 47 || code === 62;
+}
+
+function eventHandlerName(value) {
+  return /^on[a-z0-9_-]+$/u.test(value);
+}
+
+const ACTIVE_MARKUP_TAGS = new Set(['script', 'iframe', 'object', 'embed', 'form', 'svg']);
+
+const URL_EVIDENCE_ATTRIBUTES = new Set([
+  'href', 'src', 'action', 'formaction', 'xlink:href', 'data', 'poster', 'cite',
+  'srcset', 'background', 'longdesc', 'ping', 'attributionsrc', 'usemap',
+  'manifest', 'profile', 'codebase', 'classid', 'archive', 'imagesrcset', 'dynsrc', 'lowsrc'
+]);
+
+const ACTIVE_DATA_MIME_TYPES = new Set(['text/html', 'image/svg+xml', 'application/xhtml+xml', 'text/xml', 'application/xml']);
+
+function activeUriValue(value) {
+  let index = 0;
+  while (index < value.length && isHtmlSpaceCode(value.charCodeAt(index))) index += 1;
+  const lower = value.slice(index, index + 512).toLowerCase();
+  if (lower.startsWith('javascript:') || lower.startsWith('vbscript:')) return true;
+  if (!lower.startsWith('data:')) return false;
+  const comma = lower.indexOf(',');
+  if (comma === -1) return false;
+  const mediaType = lower.slice(5, comma).split(';', 1)[0].trim();
+  return ACTIVE_DATA_MIME_TYPES.has(mediaType);
+}
+
+function activeDataMediaTypePrefix(mediaType, endOfPrefix) {
+  for (const activeType of ACTIVE_DATA_MIME_TYPES) {
+    if (!mediaType.startsWith(activeType)) continue;
+    if (mediaType.length === activeType.length) return endOfPrefix;
+    const delimiter = mediaType.charCodeAt(activeType.length);
+    return delimiter === 59 || delimiter === 44;
+  }
+  return false;
+}
+
+function activeDataUriPrefixBeforeAngle(value, boundaryCode) {
+  let index = 0;
+  while (index < value.length && isHtmlSpaceCode(value.charCodeAt(index))) index += 1;
+  const lower = value.slice(index, index + 512).toLowerCase();
+  if (!lower.startsWith('data:') || lower.indexOf(',') !== -1) return false;
+  const mediaType = lower.slice(5);
+  return activeDataMediaTypePrefix(mediaType, boundaryCode !== 60);
+}
+
+function continuationCommaBeforeInnerAttributes(unitAt, widthLimit) {
+  let nestedDepth = 0;
+  const tagNameStates = [];
+  for (let width = 0; width < widthLimit; width += 1) {
+    const code = unitAt(width);
+    if (code === -1 || isHtmlSpaceCode(code)) break;
+    if (code === 44) return true;
+    if (code === 60 && isAsciiAlpha(unitAt(width + 1))) {
+      nestedDepth += 1;
+      tagNameStates[nestedDepth - 1] = true;
+      continue;
+    }
+    if (code === 62) {
+      if (nestedDepth === 0) break;
+      nestedDepth -= 1;
+      tagNameStates.length = nestedDepth;
+      continue;
+    }
+    if (nestedDepth > 0 && tagNameStates[nestedDepth - 1] === true) {
+      if (isHtmlNameCharCode(code) || (code === 47 && unitAt(width + 1) === 62)) continue;
+      break;
+    }
+  }
+  return false;
+}
+
+function parseOpeningUnits(readUnit, availableUnits, maxUnits = 1024, continuationScanner = null) {
+  const limit = Math.min(availableUnits, maxUnits);
+  const inRange = (cursor) => cursor < limit;
+  const unitAt = (cursor) => inRange(cursor) ? readUnit(cursor) : -1;
+  const unitAtAvailable = (position) => position < availableUnits ? readUnit(position) : -1;
+  if (unitAt(0) !== 60 || !isAsciiAlpha(unitAt(1))) return null;
+
+  let nestedCandidate = -1;
+  let nestedBoundary = -1;
+  let unquotedInnerOpen = false;
+  const noteNestedCandidate = (position) => {
+    if (nestedCandidate === -1 && position > 0 && isAsciiAlpha(unitAtAvailable(position + 1))) nestedCandidate = position;
+  };
+  const noteUnquotedNested = (position) => {
+    unquotedInnerOpen = true;
+    if (!isAsciiAlpha(unitAtAvailable(position + 1))) return;
+    noteNestedCandidate(position);
+    if (nestedBoundary === -1) nestedBoundary = position;
+  };
+
+  let cursor = 1;
+  let name = '';
+  while (inRange(cursor)) {
+    const code = readUnit(cursor);
+    if (isTagDelimiter(code)) break;
+    if (code === 60) {
+      noteUnquotedNested(cursor);
+      break;
+    }
+    if (!isHtmlNameCharCode(code)) break;
+    if (name.length < 64) name += String.fromCharCode(asciiLowerCode(code));
+    cursor += 1;
+  }
+  if (name.length === 0) return null;
+  const nameDelimited = isTagDelimiter(unitAt(cursor));
+
+  let complete = false;
+  let unclosedValue = false;
+  let eventHandler = false;
+  let activeUri = false;
+
+  while (inRange(cursor) && !complete && nestedBoundary === -1) {
+    while (inRange(cursor) && (isHtmlSpaceCode(readUnit(cursor)) || readUnit(cursor) === 47)) cursor += 1;
+    if (!inRange(cursor)) break;
+    if (readUnit(cursor) === 62) {
+      cursor += 1;
+      complete = true;
+      break;
+    }
+
+    const initial = readUnit(cursor);
+    if (initial === 34 || initial === 39 || initial === 61) {
+      cursor += 1;
+      continue;
+    }
+    if (!isHtmlNameCharCode(initial)) {
+      if (initial === 60) {
+        noteUnquotedNested(cursor);
+        if (nestedBoundary !== -1) break;
+      }
+      cursor += 1;
+      continue;
+    }
+
+    let attributeName = '';
+    while (inRange(cursor)) {
+      const code = readUnit(cursor);
+      if (!isHtmlNameCharCode(code)) break;
+      if (attributeName.length < 64) attributeName += String.fromCharCode(asciiLowerCode(code));
+      cursor += 1;
+    }
+
+    while (inRange(cursor) && isHtmlSpaceCode(readUnit(cursor))) cursor += 1;
+    let attributeValue = '';
+    let unquotedNestedBoundary = -1;
+    if (unitAt(cursor) === 61) {
+      cursor += 1;
+      while (inRange(cursor) && isHtmlSpaceCode(readUnit(cursor))) cursor += 1;
+      const quote = unitAt(cursor);
+      if (quote === 34 || quote === 39) {
+        cursor += 1;
+        const quotedValueStart = cursor;
+        let closed = false;
+        let quotedCandidate = -1;
+        while (inRange(cursor)) {
+          const code = readUnit(cursor);
+          if (code === quote) {
+            cursor += 1;
+            closed = true;
+            break;
+          }
+          if (code === 60 && quotedCandidate === -1 && isAsciiAlpha(unitAtAvailable(cursor + 1))) quotedCandidate = cursor;
+          if (attributeValue.length < 512) attributeValue += String.fromCharCode(code);
+          cursor += 1;
+        }
+        if (!closed) {
+          unclosedValue = true;
+          if (quotedCandidate !== -1) {
+            attributeValue = attributeValue.slice(0, Math.max(0, quotedCandidate - quotedValueStart));
+            noteNestedCandidate(quotedCandidate);
+          }
+        }
+      } else {
+        while (inRange(cursor)) {
+          const code = readUnit(cursor);
+          if (isHtmlSpaceCode(code) || code === 62) break;
+          if (code === 60) {
+            noteUnquotedNested(cursor);
+            if (nestedBoundary !== -1) {
+              unquotedNestedBoundary = cursor;
+              break;
+            }
+          }
+          if (attributeValue.length < 512) attributeValue += String.fromCharCode(code);
+          cursor += 1;
+        }
+      }
+    }
+
+    let continuedDataUri = false;
+    if (unquotedNestedBoundary !== -1 && URL_EVIDENCE_ATTRIBUTES.has(attributeName) && activeDataUriPrefixBeforeAngle(attributeValue, unitAtAvailable(unquotedNestedBoundary))) {
+      const scan = unquotedNestedBoundary;
+      const widthLimit = Math.max(0, 512 - attributeValue.length);
+      if (continuationScanner !== null) {
+        continuedDataUri = continuationScanner(scan, widthLimit) === true;
+      } else {
+        continuedDataUri = continuationCommaBeforeInnerAttributes((offset) => inRange(scan + offset) ? readUnit(scan + offset) : -1, widthLimit);
+      }
+    }
+
+    if (eventHandlerName(attributeName)) eventHandler = true;
+    if (URL_EVIDENCE_ATTRIBUTES.has(attributeName) && (activeUriValue(attributeValue) || continuedDataUri)) activeUri = true;
+  }
+
+  if (nestedBoundary !== -1) cursor = nestedBoundary;
+
+  const known = HTML_TAG_NAMES.has(name);
+  const active = ACTIVE_MARKUP_TAGS.has(name) || eventHandler || activeUri;
+  const documentMarker = name === 'html' && complete && nameDelimited && !unquotedInnerOpen;
+  return {
+    kind: name === 'svg' ? 'svg' : 'html',
+    name,
+    complete,
+    capped: !complete && limit === maxUnits && cursor >= limit,
+    unclosedValue,
+    endIndex: cursor,
+    nestedCandidate,
+    primary: name === 'html' ? documentMarker : known || active,
+    secondary: active || documentMarker
+  };
+}
+
+function inspectMarkupOpening(text, start = 0, maxUnits = 1024) {
+  return parseOpeningUnits((position) => text.charCodeAt(start + position), text.length - start, maxUnits);
+}
+
+function inspectTextTag(text, start) {
+  return inspectMarkupOpening(text, start, 1024);
+}
+
+function encodedUnit(bytes, position, end, encoding) {
+  if (encoding === 'ascii') return position < end ? bytes[position] : -1;
+  if (position + 1 >= end) return -1;
+  if (encoding === 'le') return bytes[position] | (bytes[position + 1] << 8);
+  return (bytes[position] << 8) | bytes[position + 1];
+}
+
+function encodedContinuationHasComma(bytes, start, scanEnd, byteEnd, encoding, widthLimit, cache) {
+  if (widthLimit <= 0 || start >= scanEnd) return false;
+  const step = encoding === 'ascii' ? 1 : 2;
+  const limit = Math.min(scanEnd, start + widthLimit * step);
+  if (cache.cursor === -1) cache.cursor = start;
+  while ((cache.nextComma === -1 || cache.nextComma < start) && cache.cursor < limit) {
+    if (encodedUnit(bytes, cache.cursor, byteEnd, encoding) === 44) cache.nextComma = cache.cursor;
+    cache.cursor += step;
+  }
+  if (cache.nextComma === -1 || cache.nextComma < start || cache.nextComma >= limit) return false;
+
+  return continuationCommaBeforeInnerAttributes((offset) => {
+    const position = start + offset * step;
+    return position < scanEnd ? encodedUnit(bytes, position, byteEnd, encoding) : -1;
+  }, widthLimit);
+}
+
+function readEncodedOpening(bytes, start, end, encoding, continuationCache) {
+  const step = encoding === 'ascii' ? 1 : 2;
+  const availableUnits = Math.floor((end - start) / step);
+  const limitUnits = Math.min(availableUnits, 1024);
+  const scanEnd = start + limitUnits * step;
+  const continuationScanner = (position, widthLimit) => encodedContinuationHasComma(bytes, start + position * step, scanEnd, end, encoding, widthLimit, continuationCache);
+  const evidence = parseOpeningUnits((position) => encodedUnit(bytes, start + position * step, end, encoding), availableUnits, 1024, continuationScanner);
+  return {
+    evidence,
+    nextIndex: evidence === null ? start : start + evidence.endIndex * step,
+    nestedIndex: evidence === null || evidence.nestedCandidate === -1 ? -1 : start + evidence.nestedCandidate * step
+  };
+}
+
+const DOCTYPE_UNITS = Object.freeze([60, 33, 100, 111, 99, 116, 121, 112, 101]);
+const DOCTYPE_HTML_UNITS = Object.freeze([104, 116, 109, 108]);
+
+function matchesEncodedUnits(bytes, start, end, encoding, units) {
+  const step = encoding === 'ascii' ? 1 : 2;
+  for (let offset = 0; offset < units.length; offset += 1) {
+    const unit = encodedUnit(bytes, start + offset * step, end, encoding);
+    if (unit === -1 || asciiLowerCode(unit) !== units[offset]) return false;
+  }
+  return true;
+}
+
+function scanEncodedDoctype(bytes, start, end, visit, reportable) {
+  let earliest = -1;
+  for (const encoding of ['ascii', 'le', 'be']) {
+    const step = encoding === 'ascii' ? 1 : 2;
+    const laneStarts = encoding === 'ascii' ? [start] : [start, start + 1];
+    for (const laneStart of laneStarts) {
+      let index = laneStart;
+      while (index < end) {
+        if (!matchesEncodedUnits(bytes, index, end, encoding, DOCTYPE_UNITS)) {
+          index += step;
+          continue;
+        }
+        let cursor = index + DOCTYPE_UNITS.length * step;
+        if (!isHtmlSpaceCode(encodedUnit(bytes, cursor, end, encoding))) {
+          index += step;
+          continue;
+        }
+        while (isHtmlSpaceCode(encodedUnit(bytes, cursor, end, encoding))) cursor += step;
+        if (!matchesEncodedUnits(bytes, cursor, end, encoding, DOCTYPE_HTML_UNITS)) {
+          index += step;
+          continue;
+        }
+        cursor += DOCTYPE_HTML_UNITS.length * step;
+        const afterName = encodedUnit(bytes, cursor, end, encoding);
+        if (afterName !== 62 && !isHtmlSpaceCode(afterName)) {
+          index += step;
+          continue;
+        }
+
+        let complete = false;
+        let quote = -1;
+        let subsetDepth = 0;
+        for (let count = 0; count < 1024 && cursor + step <= end; count += 1) {
+          const unit = encodedUnit(bytes, cursor, end, encoding);
+          cursor += step;
+          if (quote !== -1) {
+            if (unit === quote) quote = -1;
+            continue;
+          }
+          if (unit === 34 || unit === 39) {
+            quote = unit;
+            continue;
+          }
+          if (unit === 91) {
+            subsetDepth += 1;
+            continue;
+          }
+          if (unit === 93 && subsetDepth > 0) {
+            subsetDepth -= 1;
+            continue;
+          }
+          if (unit === 60 && subsetDepth === 0) break;
+          if (unit === 62 && subsetDepth === 0) {
+            complete = true;
+            break;
+          }
+        }
+        if (complete && reportable(index) && (earliest === -1 || index < earliest)) earliest = index;
+        index += step;
+      }
+    }
+  }
+  if (earliest !== -1) visit(earliest);
+}
+
+function completeHtmlDoctypeText(text, start) {
+  if (text.slice(start, start + 9).toLowerCase() !== '<!doctype') return false;
+  let cursor = start + 9;
+  if (!isHtmlSpaceCode(text.charCodeAt(cursor))) return false;
+  while (isHtmlSpaceCode(text.charCodeAt(cursor))) cursor += 1;
+  if (text.slice(cursor, cursor + 4).toLowerCase() !== 'html') return false;
+  cursor += 4;
+  const afterName = text.charCodeAt(cursor);
+  if (afterName !== 62 && !isHtmlSpaceCode(afterName)) return false;
+
+  let quote = -1;
+  let subsetDepth = 0;
+  for (let count = 0; count < 1024 && cursor < text.length; count += 1) {
+    const unit = text.charCodeAt(cursor);
+    cursor += 1;
+    if (quote !== -1) {
+      if (unit === quote) quote = -1;
+      continue;
+    }
+    if (unit === 34 || unit === 39) {
+      quote = unit;
+      continue;
+    }
+    if (unit === 91) {
+      subsetDepth += 1;
+      continue;
+    }
+    if (unit === 93 && subsetDepth > 0) {
+      subsetDepth -= 1;
+      continue;
+    }
+    if (unit === 60 && subsetDepth === 0) return false;
+    if (unit === 62 && subsetDepth === 0) return true;
+  }
+  return false;
+}
+
+function scanEncodedMarkup(bytes, start, end, visit, reportable) {
+  let earliest = null;
+  for (const encoding of ['ascii', 'le', 'be']) {
+    const step = encoding === 'ascii' ? 1 : 2;
+    const laneStarts = encoding === 'ascii' ? [start] : [start, start + 1];
+    for (const laneStart of laneStarts) {
+      const continuationCache = { cursor: -1, nextComma: -1 };
+      let index = laneStart;
+      while (index < end) {
+        if (encodedUnit(bytes, index, end, encoding) !== 60 || !isAsciiAlpha(encodedUnit(bytes, index + step, end, encoding))) {
+          index += step;
+          continue;
+        }
+        const opening = readEncodedOpening(bytes, index, end, encoding, continuationCache);
+        const evidence = opening.evidence;
+        if (evidence !== null && evidence.secondary && !POLYGLOT_SPECIFIC_TAGS.has(evidence.name) && reportable(index)) {
+          if (earliest === null || index < earliest.position || (index === earliest.position && evidence.complete && !earliest.evidence.complete)) {
+            earliest = { position: index, evidence };
+          }
+        }
+        const scanNext = opening.nestedIndex === -1 ? Math.max(index + step, opening.nextIndex) : opening.nestedIndex;
+        index = scanNext > index ? scanNext : index + step;
+      }
+    }
+  }
+  if (earliest !== null) visit(earliest.position, earliest.evidence);
+}
+
 export const MAGIC_SIGNATURES = Object.freeze(META.map((row) => Object.freeze({
   type: row[0],
   mime: row[1],
@@ -106,7 +554,7 @@ function skipMarkupNoise(text, start) {
   let consumed = 0;
   while (index < text.length && consumed < 1024) {
     const code = text.charCodeAt(index);
-    if (code === 32 || code === 9 || code === 10 || code === 13) {
+    if (isHtmlSpaceCode(code)) {
       index += 1;
       consumed += 1;
       continue;
@@ -131,9 +579,9 @@ function classifyMarkupText(text, start = 0) {
   if (lower.startsWith('<?xml')) return lower.slice(0, 512).includes('<svg') ? 'svg' : 'xml';
   if (lower.startsWith('<svg')) return 'svg';
   if (lower.startsWith('<xsl')) return 'xml';
-  for (const tag of ['<!doctype', '<html', '<script', '<iframe', '<body', '<head', '<title', '<table', '<div', '<span']) {
-    if (lower.startsWith(tag)) return 'html';
-  }
+  if (lower.startsWith('<!doctype')) return completeHtmlDoctypeText(text, index) ? 'html' : null;
+  const tag = inspectTextTag(text, index);
+  if (tag !== null && tag.primary) return tag.kind;
   return null;
 }
 
@@ -279,10 +727,8 @@ function detectPrimary(bytes) {
 
 const POLYGLOT_NEEDLES = [
   { id: 'html-script', mime: 'text/html', family: 'markup', needle: '<script', insensitive: true },
-  { id: 'html-tag', mime: 'text/html', family: 'markup', needle: '<html', insensitive: true },
   { id: 'svg', mime: 'image/svg+xml', family: 'markup', needle: '<svg', insensitive: true },
   { id: 'iframe', mime: 'text/html', family: 'markup', needle: '<iframe', insensitive: true },
-  { id: 'doctype', mime: 'text/html', family: 'markup', needle: '<!doctype', insensitive: true },
   { id: 'xml', mime: 'application/xml', family: 'markup', needle: '<?xml', insensitive: true },
   { id: 'php', mime: 'application/x-php', family: 'script', needle: '<?php', insensitive: true },
   { id: 'jsp', mime: 'application/x-jsp', family: 'script', needle: '<%', insensitive: true },
@@ -458,6 +904,8 @@ function scanRanges(bytes, windowBytes) {
 function scanPolyglot(bytes, primary, windowBytes) {
   const findings = [];
   const seenTypes = new Set();
+  const doctypeCandidate = { id: 'doctype', mime: 'text/html', family: 'markup' };
+  const htmlTagCandidate = { id: 'html-tag', mime: 'text/html', family: 'markup' };
   const accept = (item, position, region) => {
     if (seenTypes.has(item.id)) return;
     if (ignoreCandidate(primary, item, position)) return;
@@ -473,6 +921,12 @@ function scanPolyglot(bytes, primary, windowBytes) {
     if (primary.id === 'pdf' || indexOfBytes(bytes, pdfNeedle, range[0], range[1]) !== -1) {
       scanPdfActiveNames(bytes, range[0], range[1], (item, position) => accept(item, position, region));
     }
+    scanEncodedDoctype(bytes, range[0], range[1], (position) => {
+      accept(doctypeCandidate, position, region);
+    }, (position) => !seenTypes.has(doctypeCandidate.id) && !ignoreCandidate(primary, doctypeCandidate, position));
+    scanEncodedMarkup(bytes, range[0], range[1], (position) => {
+      accept(htmlTagCandidate, position, region);
+    }, (position) => !seenTypes.has(htmlTagCandidate.id) && !ignoreCandidate(primary, htmlTagCandidate, position));
   }
   findings.sort((a, b) => a.offset - b.offset || (a.type < b.type ? -1 : a.type > b.type ? 1 : 0));
   return findings;
